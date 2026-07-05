@@ -1,0 +1,45 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+*.egg
+dist/
+build/
+
+# 虚拟环境
+.venv/
+venv/
+env/
+
+# 环境变量与密钥（绝不提交）
+.env
+.env.*
+!.env.example
+API Key
+*.key
+secrets/
+
+# 测试与质量缓存
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+coverage.xml
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# 日志与数据
+*.log
+logs/
+data/chroma/
+
+# OS
+.DS_Store
+Thumbs.db
