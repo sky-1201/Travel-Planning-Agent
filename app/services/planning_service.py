@@ -124,6 +124,16 @@ class PlanningService:
         """高德距离矩阵：候选间驾车耗时（分钟）。"""
         if len(candidates) < 2:
             return {}
+        # Redis 缓存（key=候选 id 排序，TTL 1 天）
+        from app.core.cache import Cache
+
+        cache = Cache()
+        ids_sorted = sorted([a.id for a in candidates])
+        cache_key = f"dm:{':'.join(ids_sorted)}"
+        cached = await cache.get(cache_key)
+        if cached:
+            return cached
+
         ids = [a.id for a in candidates]
         dm = {a: {} for a in ids}
         async with AmapAdapter() as amap:
@@ -143,6 +153,7 @@ class PlanningService:
                     for o in others:
                         dm[o.id][dest.id] = 30
                         dm[dest.id][o.id] = 30
+        await cache.set(cache_key, dm, ttl=86400)  # 缓存 1 天
         return dm
 
     async def _get_weather(self, requirement: TravelRequirement) -> tuple[list, list]:

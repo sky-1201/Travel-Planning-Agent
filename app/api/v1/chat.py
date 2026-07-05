@@ -16,6 +16,7 @@ from sse_starlette.sse import EventSourceResponse
 from app.agents.explainer import explain_itinerary_stream, explain_no_solution_stream
 from app.agents.graph import build_graph
 from app.core.logging import get_logger
+from app.core.rate_limiter import RateLimiter
 from app.schemas.chat import ChatRequest
 
 router = APIRouter()
@@ -39,6 +40,14 @@ def _sse(event: str, data: dict) -> dict:
 @router.post("/chat")
 async def chat(req: ChatRequest):
     async def event_generator():
+        # 限流：每用户 30 次/分钟
+        limiter = RateLimiter()
+        allowed = await limiter.allow(f"chat:{req.user_id}", max_requests=30)
+        if not allowed:
+            yield _sse("error", {"code": 1004, "message": "请求过于频繁，请稍后再试"})
+            yield _sse("done", {"trace_id": ""})
+            return
+
         graph = get_graph()
         session_id = req.session_id or f"{req.user_id}-session"
 
