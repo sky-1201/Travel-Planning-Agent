@@ -19,9 +19,11 @@ from app.core.config import get_settings
 from app.core.exceptions import LLMError
 from app.core.logging import get_logger
 
-# dev 环境禁用 LangSmith tracing，避免无效 key 的 401 噪音（M5 配置有效 key 后在 prod 开）
+# LangSmith tracing：有 key 启用，无 key 禁用（避免 401 噪音）
 _settings = get_settings()
-if _settings.env != "prod":
+if _settings.langsmith_api_key:
+    os.environ.setdefault("LANGSMITH_TRACING", "true")
+else:
     os.environ["LANGSMITH_TRACING"] = "false"
     os.environ.pop("LANGSMITH_API_KEY", None)
 

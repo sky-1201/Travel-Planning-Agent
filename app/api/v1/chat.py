@@ -68,10 +68,18 @@ async def chat(req: ChatRequest):
             # 推行程
             yield _sse("itinerary", itinerary.model_dump(mode="json"))
             yield _sse("progress", {"step": "explaining", "message": "正在生成行程说明..."})
-            # 流式解释（token 级，含天气 + 住宿）
+            # 流式解释（token 级，含天气 + 住宿 + 攻略 + 预算）
             weather = state.get("weather_info") or []
             accommodations = state.get("accommodations") or []
-            async for token in explain_itinerary_stream(itinerary, weather, accommodations):
+            requirement = state.get("requirement")
+            travelers = (
+                (requirement.adults + requirement.children + requirement.seniors)
+                if requirement
+                else 2
+            )
+            async for token in explain_itinerary_stream(
+                itinerary, weather, accommodations, travelers
+            ):
                 yield _sse("token", {"content": token})
         elif no_solution:
             async for token in explain_no_solution_stream(no_solution, []):
