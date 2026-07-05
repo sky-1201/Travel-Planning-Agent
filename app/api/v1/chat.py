@@ -45,7 +45,10 @@ async def chat(req: ChatRequest):
         yield _sse("progress", {"step": "processing", "message": "正在理解你的需求..."})
 
         # 跑图（ainvoke 一次性执行；token 级流式在 Explainer 后置）
-        input_state: dict = {"messages": [HumanMessage(content=req.message)]}
+        input_state: dict = {
+            "messages": [HumanMessage(content=req.message)],
+            "user_id": req.user_id,
+        }
         try:
             state = await graph.ainvoke(
                 input_state,

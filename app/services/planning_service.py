@@ -46,10 +46,14 @@ class PlanningService:
         self.llm = LLMService(temperature=0.3)
 
     async def plan(
-        self, requirement: TravelRequirement
+        self,
+        requirement: TravelRequirement,
+        unavailable_attractions: list[str] | None = None,
+        outdoor_forbidden_dates: list | None = None,
     ) -> tuple[Itinerary | NoSolution, list, list, list]:
         """端到端规划：拉景点 → 天气 → 住宿 → LLM 筛选 → 高德矩阵 → 引擎求解。
 
+        重排时传入 unavailable_attractions / outdoor_forbidden_dates 注入约束。
         返回 (result, candidates, weather_list, accommodations)。
         """
         city = requirement.destination or "厦门"
@@ -58,7 +62,9 @@ class PlanningService:
             return NoSolution(reason=f"未找到{city}的景点数据"), [], [], []
 
         # 天气（影响引擎 H12 禁室外）
-        weather_list, outdoor_forbidden = await self._get_weather(requirement)
+        weather_list, weather_outdoor_forbidden = await self._get_weather(requirement)
+        # 合并天气 + 事件注入的 outdoor_forbidden
+        outdoor_forbidden = list(set(weather_outdoor_forbidden + (outdoor_forbidden_dates or [])))
         # 住宿（配套，给 Explainer 推荐）
         accommodations = await self._get_accommodations(city)
         # LLM 筛选 + 打分
@@ -69,6 +75,7 @@ class PlanningService:
         dm = await self._get_distance_matrix(candidates)
         # 组装请求
         request = self._build_request(requirement, candidates, dm, weather_list, outdoor_forbidden)
+        request.unavailable_attractions = unavailable_attractions or []
         # 引擎求解
         result = self.engine.plan(request)
         return result, candidates, weather_list, accommodations

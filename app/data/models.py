@@ -84,6 +84,7 @@ class Trip(Base):
     end_date: Mapped[date] = mapped_column(Date, nullable=False)
     travelers: Mapped[dict] = mapped_column(JSONB, nullable=False)
     budget_cents: Mapped[int] = mapped_column(Integer, nullable=False)
+    requirement: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default="{}")  # M4: 存 TravelRequirement
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="planning")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False

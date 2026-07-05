@@ -25,3 +25,5 @@ class AgentState(TypedDict, total=False):
     reply: str  # 给用户的回复（追问/确认/无解建议）
     weather_info: list  # 行程天气（dict list：date/text/temp/is_outdoor_friendly）
     accommodations: list  # 住宿 POI 候选（dict list）
+    user_id: str  # 用户 id（UUID 字符串）
+    trip_id: str  # 行程 id（持久化后，重排用）

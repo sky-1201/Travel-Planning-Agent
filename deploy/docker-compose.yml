@@ -76,6 +76,30 @@ services:
       redis:
         condition: service_healthy
 
+  worker:
+    build: ..
+    container_name: travel-worker
+    env_file: ../.env
+    environment:
+      POSTGRES_DSN: postgresql+asyncpg://postgres:postgres@postgres:5432/travel
+      REDIS_URL: redis://redis:6379/0
+      CHROMA_URL: http://chromadb:8000
+    depends_on:
+      - postgres
+      - redis
+    command: celery -A app.tasks.celery_app worker -l info
+
+  beat:
+    build: ..
+    container_name: travel-beat
+    env_file: ../.env
+    environment:
+      POSTGRES_DSN: postgresql+asyncpg://postgres:postgres@postgres:5432/travel
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      - redis
+    command: celery -A app.tasks.celery_app beat -l info
+
 volumes:
   postgres_data:
   redis_data:
