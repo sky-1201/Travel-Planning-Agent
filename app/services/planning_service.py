@@ -1,4 +1,4 @@
-"""规划服务：编排 LLM 筛选候选 + 高德距离矩阵 + 引擎求解。
+"""规划服务：编排 LLM 筛选候选 + 高德距离矩阵 + 天气 + 住宿 + 引擎求解。
 
 Planner Agent 调用本服务完成规划。本服务是 Agent 与引擎/适配器的桥梁。
 """
@@ -9,10 +9,12 @@ from langchain_core.messages import SystemMessage
 from pydantic import BaseModel, Field
 
 from app.engine import Itinerary, NoSolution, PlanningEngine, PlanningRequest, Preferences, Travelers
+from app.engine.models import WeatherInfo
 from app.schemas.agent import TravelRequirement
 from app.services.attraction_service import AttractionService
 from app.services.llm_service import LLMService
 from app.tools.adapters.amap import AmapAdapter
+from app.tools.adapters.qweather import QweatherAdapter
 
 SELECT_PROMPT = """你是旅行规划助手。根据用户需求，从候选景点中筛选最适合的：
 - 覆盖用户偏好风格
@@ -21,6 +23,9 @@ SELECT_PROMPT = """你是旅行规划助手。根据用户需求，从候选景�
 - 回避用户没提的禁忌
 
 给每个选中景点打 pref_score（0-10，越高越推荐）。"""
+
+# 不适合室外的天气关键词
+BAD_WEATHER = ["暴雨", "大雨", "雷阵雨", "冰雹", "大风", "雪"]
 
 
 class CandidateItem(BaseModel):
@@ -42,28 +47,31 @@ class PlanningService:
 
     async def plan(
         self, requirement: TravelRequirement
-    ) -> tuple[Itinerary | NoSolution, list]:
-        """端到端规划：拉景点 → LLM 筛选 → 高德矩阵 → 引擎求解。"""
-        # 1. 拉景点
+    ) -> tuple[Itinerary | NoSolution, list, list, list]:
+        """端到端规划：拉景点 → 天气 → 住宿 → LLM 筛选 → 高德矩阵 → 引擎求解。
+
+        返回 (result, candidates, weather_list, accommodations)。
+        """
         city = requirement.destination or "厦门"
         all_attractions = await self.attraction_svc.list_by_city(city)
         if not all_attractions:
-            return NoSolution(reason=f"未找到{city}的景点数据"), []
+            return NoSolution(reason=f"未找到{city}的景点数据"), [], [], []
 
-        # 2. LLM 筛选 + 打分
+        # 天气（影响引擎 H12 禁室外）
+        weather_list, outdoor_forbidden = await self._get_weather(requirement)
+        # 住宿（配套，给 Explainer 推荐）
+        accommodations = await self._get_accommodations(city)
+        # LLM 筛选 + 打分
         candidates = await self._select_candidates(all_attractions, requirement)
         if not candidates:
-            return NoSolution(reason="LLM 未筛出候选景点"), []
-
-        # 3. 高德距离矩阵
+            return NoSolution(reason="LLM 未筛出候选景点"), [], weather_list, accommodations
+        # 高德距离矩阵
         dm = await self._get_distance_matrix(candidates)
-
-        # 4. 组装请求
-        request = self._build_request(requirement, candidates, dm)
-
-        # 5. 引擎求解
+        # 组装请求
+        request = self._build_request(requirement, candidates, dm, weather_list, outdoor_forbidden)
+        # 引擎求解
         result = self.engine.plan(request)
-        return result, candidates
+        return result, candidates, weather_list, accommodations
 
     async def _select_candidates(self, all_attractions, requirement: TravelRequirement):
         summary = [
@@ -106,11 +114,7 @@ class PlanningService:
         return selected
 
     async def _get_distance_matrix(self, candidates) -> dict:
-        """高德距离矩阵：候选间驾车耗时（分钟）。
-
-        对每个景点作 destination，查其他作 origins。N 个候选 = N 次调用。
-        M3 候选少可接受，M6 加 Redis 缓存。
-        """
+        """高德距离矩阵：候选间驾车耗时（分钟）。"""
         if len(candidates) < 2:
             return {}
         ids = [a.id for a in candidates]
@@ -129,16 +133,95 @@ class PlanningService:
                         dm[o.id][dest.id] = minutes
                         dm[dest.id][o.id] = minutes
                 except Exception:
-                    # 高德失败降级：用 30 分钟兜底
                     for o in others:
                         dm[o.id][dest.id] = 30
                         dm[dest.id][o.id] = 30
         return dm
 
+    async def _get_weather(self, requirement: TravelRequirement) -> tuple[list, list]:
+        """查和风天气，返回 (weather_list, outdoor_forbidden_dates)。
+
+        weather_list: [{date, text, temp_max, temp_min, is_outdoor_friendly}]
+        outdoor_forbidden_dates: [date] 极端天气日期（引擎 H12 用）
+        """
+        city = requirement.destination or "厦门"
+        if not requirement.start_date or not requirement.end_date:
+            return [], []
+        try:
+            async with QweatherAdapter() as qw:
+                loc_id = await qw.get_location_id(city)
+                if not loc_id:
+                    return [], []
+                daily = await qw.get_weather_30d(loc_id)
+        except Exception:
+            return [], []
+
+        weather_list = []
+        outdoor_forbidden = []
+        try:
+            start = date.fromisoformat(requirement.start_date)
+            end = date.fromisoformat(requirement.end_date)
+        except ValueError:
+            return [], []
+
+        for d in daily:
+            try:
+                d_date = date.fromisoformat(d["fxDate"])
+            except (KeyError, ValueError):
+                continue
+            if not (start <= d_date <= end):
+                continue
+            text = d.get("textDay", "")
+            is_outdoor_friendly = not any(w in text for w in BAD_WEATHER)
+            weather_list.append({
+                "date": d["fxDate"],
+                "text": text,
+                "temp_max": int(d.get("tempMax", 0)),
+                "temp_min": int(d.get("tempMin", 0)),
+                "is_outdoor_friendly": is_outdoor_friendly,
+            })
+            if not is_outdoor_friendly:
+                outdoor_forbidden.append(d_date)
+        return weather_list, outdoor_forbidden
+
+    async def _get_accommodations(self, city: str) -> list:
+        """高德 POI 搜住宿，返回 top 5。"""
+        try:
+            async with AmapAdapter() as amap:
+                pois = await amap.search_poi("酒店", city, page_size=10)
+        except Exception:
+            return []
+        return [
+            {
+                "name": p.get("name"),
+                "address": p.get("address"),
+                "rating": p.get("rating"),
+            }
+            for p in pois[:5]
+            if p.get("name")
+        ]
+
     def _build_request(
-        self, requirement: TravelRequirement, candidates, dm
+        self,
+        requirement: TravelRequirement,
+        candidates,
+        dm,
+        weather_list: list,
+        outdoor_forbidden: list,
     ) -> PlanningRequest:
         must_see_ids = self._match_must_see(candidates, requirement.must_see)
+        weather = None
+        if weather_list:
+            weather = {}
+            for w in weather_list:
+                w_date = date.fromisoformat(w["date"])
+                weather[w_date] = WeatherInfo(
+                    date=w_date,
+                    text=w["text"],
+                    temp_max=w["temp_max"],
+                    temp_min=w["temp_min"],
+                    is_outdoor_friendly=w["is_outdoor_friendly"],
+                )
         return PlanningRequest(
             destination=requirement.destination,
             start_date=date.fromisoformat(requirement.start_date),
@@ -156,6 +239,8 @@ class PlanningService:
             ),
             candidate_attractions=candidates,
             distance_matrix=dm,
+            weather=weather,
+            outdoor_forbidden_dates=outdoor_forbidden,
         )
 
     @staticmethod

@@ -41,6 +41,16 @@ class QweatherAdapter(BaseAdapter):
         self._check_code(data)
         return data.get("daily") or []
 
+    async def get_weather_30d(self, location: str) -> list[dict]:
+        """30 天天气预报（需付费订阅）。返回每日天气列表。"""
+        data = await self._get(
+            "/v7/weather/30d",
+            {"location": location, "key": self.api_key},
+            QweatherAPIError,
+        )
+        self._check_code(data)
+        return data.get("daily") or []
+
     async def get_weather_now(self, location: str) -> dict:
         """实时天气。"""
         data = await self._get(

@@ -1,7 +1,6 @@
-"""Explainer：把 Itinerary 转可读行程说明（流式）。
+"""Explainer：把 Itinerary 转可读行程说明（流式，含天气 + 住宿）。
 
-作为 chat 接口调用的流式解释函数（非图节点），用 LLMService.stream 逐 token 输出，
-chat 接口转 SSE token 事件。
+作为 chat 接口调用的流式解释函数，用 LLMService.stream 逐 token 输出。
 """
 
 from collections.abc import AsyncGenerator
@@ -15,14 +14,17 @@ EXPLAINER_PROMPT = """你是旅行规划助手。把结构化行程转成给用�
 
 格式：
 1. 简短开头（1 句，体现行程特色）
-2. 按天列出：第X天 - 景点1（时间）/ 景点2（时间）...，每景点附一句亮点
-3. 结尾一句总结（预算、整体节奏）
+2. 按天列出：第X天（天气：XX temp°）- 景点1（时间）/ 景点2（时间）...，每景点附一句亮点
+3. 住宿建议：基于候选酒店 + 行程区域，推荐 1-2 家，说明位置便利性
+4. 结尾总结（预算、节奏、天气提醒）
 
-要求：语气自然、简洁，不要重复罗列所有时段，用餐时段可省略。控制在 200 字以内。"""
+要求：
+- 语气自然、简洁，用餐时段可省略
+- 如果某天天气不适合室外，明确提醒用户
+- 控制在 300 字内"""
 
 
 def _format_itinerary(itinerary: Itinerary) -> str:
-    """把 Itinerary 转文本给 LLM。"""
     lines = []
     for day in itinerary.days:
         lines.append(f"第{day.day_index}天 {day.date}：")
@@ -33,13 +35,39 @@ def _format_itinerary(itinerary: Itinerary) -> str:
     return "\n".join(lines)
 
 
-async def explain_itinerary_stream(itinerary: Itinerary) -> AsyncGenerator[str, None]:
-    """流式生成行程解释，逐 token yield。"""
+def _format_weather(weather: list | None) -> str:
+    if not weather:
+        return "无天气数据"
+    lines = []
+    for w in weather:
+        flag = "" if w.get("is_outdoor_friendly") else "（不适合室外）"
+        lines.append(f"{w['date']} {w['text']} {w['temp_min']}~{w['temp_max']}°{flag}")
+    return "\n".join(lines)
+
+
+def _format_accommodations(accommodations: list | None) -> str:
+    if not accommodations:
+        return "无住宿候选"
+    return "\n".join(f"- {a['name']}（{a.get('address', '')}）" for a in accommodations)
+
+
+async def explain_itinerary_stream(
+    itinerary: Itinerary,
+    weather: list | None = None,
+    accommodations: list | None = None,
+) -> AsyncGenerator[str, None]:
+    """流式生成行程解释（含天气 + 住宿），逐 token yield。"""
     svc = LLMService(streaming=True, temperature=0.7)
     itinerary_text = _format_itinerary(itinerary)
+    weather_text = _format_weather(weather)
+    acc_text = _format_accommodations(accommodations)
     messages = [
         SystemMessage(content=EXPLAINER_PROMPT),
-        HumanMessage(content=f"请用中文解释这个行程：\n{itinerary_text}"),
+        HumanMessage(content=(
+            f"请用中文解释这个行程：\n{itinerary_text}\n\n"
+            f"天气：\n{weather_text}\n\n"
+            f"住宿候选：\n{acc_text}"
+        )),
     ]
     async for token in svc.stream(messages):
         yield token

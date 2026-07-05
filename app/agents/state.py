@@ -23,3 +23,5 @@ class AgentState(TypedDict, total=False):
     iteration: int  # 无解重试次数
     current_step: str  # 当前步骤（日志/调试用）
     reply: str  # 给用户的回复（追问/确认/无解建议）
+    weather_info: list  # 行程天气（dict list：date/text/temp/is_outdoor_friendly）
+    accommodations: list  # 住宿 POI 候选（dict list）

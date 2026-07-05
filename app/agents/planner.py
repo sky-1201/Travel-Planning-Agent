@@ -23,13 +23,15 @@ async def planner_agent(state: AgentState) -> AgentState:
     async with AsyncSessionLocal() as session:
         attraction_svc = AttractionService(session)
         planning_svc = PlanningService(attraction_svc)
-        result, candidates = await planning_svc.plan(requirement)
+        result, candidates, weather_info, accommodations = await planning_svc.plan(requirement)
 
     if hasattr(result, "days"):  # Itinerary
         logger.info(f"规划成功，{len(result.days)} 天行程")
         return {
             "itinerary": result,
             "candidate_attractions": candidates,
+            "weather_info": weather_info,
+            "accommodations": accommodations,
             "current_step": "planner",
         }
     # NoSolution
@@ -38,5 +40,7 @@ async def planner_agent(state: AgentState) -> AgentState:
     return {
         "no_solution_reason": result.reason,
         "reply": f"抱歉，{result.reason}。建议：{suggestions}" if suggestions else f"抱歉，{result.reason}",
+        "weather_info": weather_info,
+        "accommodations": accommodations,
         "current_step": "planner",
     }
